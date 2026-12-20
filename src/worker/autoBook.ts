@@ -16,6 +16,7 @@ import { createLogger } from "../shared/util/logger.js";
 import { canMakeSubrequest, type SubrequestBudget } from "../shared/util/subrequestBudget.js";
 import type { FspMetadata } from "../shared/blo/fspMetadata.js";
 import { toOperatorZoned } from "../shared/util/flightTime.js";
+import { getSunset, type GeoCoordinates } from "../shared/util/sunset.js";
 
 const log = createLogger("auto-book");
 
@@ -37,6 +38,10 @@ function localMinutesSinceMidnight(instant: Date, timeZone: string): number {
   return zoned.getHours() * 60 + zoned.getMinutes();
 }
 
+function localIsoDate(instant: Date, timeZone: string): string {
+  return instant.toLocaleDateString("en-CA", { timeZone });
+}
+
 export function selectAutoBookCandidates(options: {
   slots: BookableAvailability[];
   existingReservations: ExistingReservation[];
@@ -48,6 +53,8 @@ export function selectAutoBookCandidates(options: {
   preferredTails?: string[];
   /** Skip iCal busy checks when slot starts at/after this many minutes past midnight. */
   ignoreCalendarBusyAfterMinutes?: number;
+  /** Airport location; slots must end at or before local sunset (no night solos). */
+  airport: GeoCoordinates;
 }): AutoBookCandidate[] {
   const {
     slots,
@@ -59,6 +66,7 @@ export function selectAutoBookCandidates(options: {
     now = new Date(),
     preferredTails = DEFAULT_TAIL_PREFERENCE,
     ignoreCalendarBusyAfterMinutes = DEFAULT_IGNORE_CALENDAR_AFTER_MINUTES,
+    airport,
   } = options;
 
   if (maxPerRun <= 0) {
@@ -75,6 +83,10 @@ export function selectAutoBookCandidates(options: {
     }))
     .filter((slot) => {
       if (hasReservationOnSameDay(slot.startDateTime, existingReservations, timeZone)) {
+        return false;
+      }
+      const sunset = getSunset(localIsoDate(slot.startDateTime, timeZone), airport);
+      if (!sunset || slot.endDateTime.getTime() > sunset.getTime()) {
         return false;
       }
       const startMinutes = localMinutesSinceMidnight(slot.startDateTime, timeZone);
@@ -106,9 +118,7 @@ export function selectAutoBookCandidates(options: {
     if (picked.length >= maxPerRun) {
       break;
     }
-    const dayKey = slot.startDateTime.toLocaleDateString("en-CA", {
-      timeZone,
-    });
+    const dayKey = localIsoDate(slot.startDateTime, timeZone);
     if (usedDays.has(dayKey)) {
       continue;
     }

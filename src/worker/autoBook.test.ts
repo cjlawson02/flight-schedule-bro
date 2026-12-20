@@ -4,6 +4,7 @@ import type { FspMetadata } from "../shared/blo/fspMetadata.js";
 import { selectAutoBookCandidates } from "./autoBook.js";
 
 const LA = "America/Los_Angeles";
+const KSBP = { latitude: 35.2368, longitude: -120.6424 };
 
 function slot(
   overrides: Partial<BookableAvailability> &
@@ -63,6 +64,7 @@ describe("selectAutoBookCandidates", () => {
       ],
       metadata,
       timeZone: LA,
+      airport: KSBP,
       maxPerRun: 3,
       now,
     });
@@ -74,12 +76,12 @@ describe("selectAutoBookCandidates", () => {
 
   it("ignores calendar busy for slots starting at/after 15:30", () => {
     const now = new Date("2026-10-21T20:00:00.000Z");
-    // Wed Nov 4 2026 is PST (UTC-8): 4pm local = 00:00 UTC Nov 5
+    // Wed Nov 4 2026 is PST (UTC-8): 3:30–5:00pm local, ends before ~5:05pm sunset
     const afterWorkSoft = slot({
       date: "11/4/2026",
-      startTime: "4:00:00 PM",
-      startDateTime: new Date("2026-11-05T00:00:00.000Z"),
-      endDateTime: new Date("2026-11-05T02:00:00.000Z"),
+      startTime: "3:30:00 PM",
+      startDateTime: new Date("2026-11-04T23:30:00.000Z"),
+      endDateTime: new Date("2026-11-05T01:00:00.000Z"),
     });
 
     const picked = selectAutoBookCandidates({
@@ -94,13 +96,14 @@ describe("selectAutoBookCandidates", () => {
       ],
       metadata,
       timeZone: LA,
+      airport: KSBP,
       maxPerRun: 1,
       now,
       ignoreCalendarBusyAfterMinutes: 15 * 60 + 30,
     });
 
     expect(picked).toHaveLength(1);
-    expect(picked[0].startTime).toBe("4:00:00 PM");
+    expect(picked[0].startTime).toBe("3:30:00 PM");
   });
 
   it("prefers preferred tails and one slot per day", () => {
@@ -123,11 +126,42 @@ describe("selectAutoBookCandidates", () => {
       busyIntervals: [],
       metadata,
       timeZone: LA,
+      airport: KSBP,
       maxPerRun: 2,
       now,
     });
 
     expect(picked).toHaveLength(1);
     expect(picked[0].aircraftTail).toBe("N737BC");
+  });
+
+  it("skips slots that end after local sunset (no night solos)", () => {
+    const now = new Date("2026-12-01T20:00:00.000Z");
+    // Tue Dec 22 2026, KSBP sunset ≈ 4:53 PM PST (00:53 UTC Dec 23)
+    const endsAfterSunset = slot({
+      date: "12/22/2026",
+      startTime: "3:00:00 PM",
+      startDateTime: new Date("2026-12-22T23:00:00.000Z"),
+      endDateTime: new Date("2026-12-23T01:00:00.000Z"), // 5:00 PM
+    });
+    const endsBeforeSunset = slot({
+      date: "12/23/2026",
+      startTime: "2:30:00 PM",
+      startDateTime: new Date("2026-12-23T22:30:00.000Z"),
+      endDateTime: new Date("2026-12-24T00:30:00.000Z"), // 4:30 PM
+    });
+
+    const picked = selectAutoBookCandidates({
+      slots: [endsAfterSunset, endsBeforeSunset],
+      existingReservations: [],
+      busyIntervals: [],
+      metadata,
+      timeZone: LA,
+      maxPerRun: 2,
+      now,
+      airport: KSBP,
+    });
+
+    expect(picked.map((p) => p.date)).toEqual(["12/23/2026"]);
   });
 });

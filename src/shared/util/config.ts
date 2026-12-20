@@ -66,6 +66,11 @@ export type WorkerConfigType = Omit<ConfigType, "DAYS_AHEAD"> & {
    * for auto-book (still enforces FSP same-day). Default 15:30 → 930.
    */
   AUTO_BOOK_IGNORE_CALENDAR_AFTER_MINUTES: number;
+  /**
+   * Home airport coordinates used to keep auto-booked solos before sunset.
+   * Auto-book refuses to run without them.
+   */
+  AIRPORT_COORDINATES?: { latitude: number; longitude: number };
 };
 
 /** Worker env bindings used to build runtime config. */
@@ -85,6 +90,10 @@ export interface WorkerEnvInput {
   AUTO_BOOK_MAX_PER_RUN?: string;
   /** HH:MM local (e.g. "15:30") — ignore iCal busy for slots starting then or later. */
   AUTO_BOOK_IGNORE_CALENDAR_AFTER?: string;
+  /** Home airport latitude (decimal degrees) for the auto-book sunset cutoff. */
+  AIRPORT_LATITUDE?: string;
+  /** Home airport longitude (decimal degrees, west negative). */
+  AIRPORT_LONGITUDE?: string;
 }
 
 /**
@@ -151,6 +160,7 @@ export function createWorkerConfig(env: WorkerEnvInput): WorkerConfigType {
   const { DAYS_AHEAD: _daysAhead, ...workerConfig } = config;
   const maxDaysAhead = parseOptionalPositiveInt(env.MAX_DAYS_AHEAD);
   const autoBookMax = parseOptionalPositiveInt(env.AUTO_BOOK_MAX_PER_RUN) ?? 1;
+  const airportCoordinates = parseAirportCoordinates(env.AIRPORT_LATITUDE, env.AIRPORT_LONGITUDE);
 
   return {
     ...workerConfig,
@@ -161,7 +171,35 @@ export function createWorkerConfig(env: WorkerEnvInput): WorkerConfigType {
       15 * 60 + 30,
     ),
     ...(maxDaysAhead !== undefined ? { MAX_DAYS_AHEAD: maxDaysAhead } : {}),
+    ...(airportCoordinates ? { AIRPORT_COORDINATES: airportCoordinates } : {}),
   };
+}
+
+/** Parse optional airport lat/lon; both or neither must be set. */
+export function parseAirportCoordinates(
+  latitude?: string,
+  longitude?: string,
+): { latitude: number; longitude: number } | undefined {
+  const lat = latitude?.trim() ?? "";
+  const lon = longitude?.trim() ?? "";
+  if (lat === "" && lon === "") {
+    return undefined;
+  }
+  const latNum = Number(lat);
+  const lonNum = Number(lon);
+  if (
+    lat === "" ||
+    lon === "" ||
+    !Number.isFinite(latNum) ||
+    !Number.isFinite(lonNum) ||
+    Math.abs(latNum) > 90 ||
+    Math.abs(lonNum) > 180
+  ) {
+    throw new Error(
+      `AIRPORT_LATITUDE/AIRPORT_LONGITUDE must both be decimal degrees, got "${latitude}", "${longitude}"`,
+    );
+  }
+  return { latitude: latNum, longitude: lonNum };
 }
 
 /** Parse "15:30" / "15.5" into minutes from midnight. */

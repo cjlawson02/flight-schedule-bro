@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { runScheduledTask } from "./scheduled.js";
 import type { BookableAvailability } from "../shared/dao/availability.js";
 import type { FspMetadata } from "../shared/blo/fspMetadata.js";
@@ -10,6 +10,8 @@ import * as authModule from "../shared/dao/auth.js";
 import * as existingReservationsModule from "../shared/dao/existingReservations.js";
 import * as metadataModule from "./metadata.js";
 import * as workerSearchModule from "../shared/blo/workerAvailabilitySearch.js";
+import { SchedulerBLO } from "../shared/blo/scheduler.js";
+import { recordActiveSubrequest } from "../shared/util/subrequestBudget.js";
 
 vi.mock("./kv.js");
 vi.mock("./discord.js");
@@ -21,6 +23,13 @@ vi.mock("../shared/dao/auth.js");
 vi.mock("../shared/dao/existingReservations.js");
 vi.mock("./metadata.js");
 vi.mock("../shared/blo/workerAvailabilitySearch.js");
+vi.mock("../shared/util/calendarBusy.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../shared/util/calendarBusy.js")>()),
+  fetchCalendarBusyFromIcalUrl: vi.fn<() => Promise<unknown>>(async () => {
+    recordActiveSubrequest();
+    return [];
+  }),
+}));
 vi.mock("./utils.js", () => ({
   initializeWorker: vi.fn<() => void>(),
 }));
@@ -231,6 +240,105 @@ describe("runScheduledTask", () => {
 
     expect(kvModule.setSnapshot).not.toHaveBeenCalled();
     expect(discordModule.sendAvailabilityNotification).not.toHaveBeenCalled();
+  });
+});
+
+describe("runScheduledTask auto-book", () => {
+  const now = new Date("2024-01-20T12:00:00.000Z");
+  // Mon Jan 22 2024, 10:00–12:00 PST — >24h out and well before sunset
+  const daylightSlot: BookableAvailability = {
+    ...makeSlot("ac-1"),
+    date: "1/22/2024",
+    startTime: "10:00:00 AM",
+    endTime: "12:00:00 PM",
+    instructorId: "00000000-0000-0000-0000-000000000000",
+    startDateTime: new Date("2024-01-22T18:00:00.000Z"),
+    endDateTime: new Date("2024-01-22T20:00:00.000Z"),
+  };
+
+  let mockEnv: Env;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+
+    mockEnv = {
+      FSP_AVAILABILITY_KV: {} as KVNamespace,
+      FSP_EMAIL: "test@example.com",
+      FSP_PASSWORD: "password",
+      DISCORD_WEBHOOK_URL: "https://discord.com/webhook",
+      CALENDAR_ICAL_URL: "https://calendar.example.com/basic.ics",
+      AIRCRAFT_REGEX: "172S",
+      TIMEZONE: "America/Los_Angeles",
+      AUTO_BOOK: "true",
+      AIRPORT_LATITUDE: "35.2368",
+      AIRPORT_LONGITUDE: "-120.6424",
+    };
+
+    vi.mocked(kvModule.getSnapshot).mockResolvedValue({
+      slots: [],
+      metadata: {
+        lastSearchDate: "2024-01-20",
+        lastUpdate: "2024-01-20T11:30:00.000Z",
+        trackedThroughDate: "2024-02-03",
+      },
+    });
+    vi.mocked(kvModule.cleanPastSlotsFromSnapshot).mockImplementation((snapshot) => snapshot);
+    vi.mocked(kvModule.getSlotsFromSnapshot).mockReturnValue([]);
+    vi.mocked(kvModule.setSnapshot).mockResolvedValue(undefined);
+    vi.mocked(authModule.fetchAuth).mockResolvedValue(mockSession);
+    vi.mocked(existingReservationsModule.getExistingReservations).mockResolvedValue([]);
+    vi.mocked(metadataModule.getOrFetchMetadata).mockResolvedValue(mockMetadata);
+    vi.mocked(discordModule.sendAutoBookNotification).mockResolvedValue(undefined);
+
+    // Like the real search: consume every subrequest not held in reserve.
+    vi.mocked(workerSearchModule.executeWorkerAvailabilitySearch).mockImplementation(
+      async ({ budget }) => {
+        budget.used = budget.limit - budget.reserve;
+        return {
+          validResults: [daylightSlot],
+          search: {
+            results: [daylightSlot],
+            trackedThroughDate: "2024-02-03",
+            scheduleSubrequests: budget.used,
+            daysFetched: 14,
+          },
+          reservationType: {
+            reservationTypeId: "11111111-1111-4111-8111-111111111111",
+            reservationTypeName: "Rental",
+          } as never,
+          today: new Date("2024-01-20T08:00:00.000Z"),
+        };
+      },
+    );
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("still has budget to book after the schedule search fills the subrequest limit", async () => {
+    const book = vi
+      .spyOn(SchedulerBLO.prototype, "bookReservation")
+      .mockResolvedValue({ id: "res-1", errors: [] } as never);
+
+    await runScheduledTask(mockEnv);
+
+    expect(book).toHaveBeenCalledTimes(1);
+    expect(discordModule.sendAutoBookNotification).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips auto-book when airport coordinates are not configured", async () => {
+    const book = vi.spyOn(SchedulerBLO.prototype, "bookReservation");
+    delete mockEnv.AIRPORT_LATITUDE;
+    delete mockEnv.AIRPORT_LONGITUDE;
+
+    await runScheduledTask(mockEnv);
+
+    expect(book).not.toHaveBeenCalled();
+    expect(kvModule.setSnapshot).toHaveBeenCalled();
   });
 });
 

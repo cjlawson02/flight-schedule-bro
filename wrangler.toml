@@ -35,9 +35,13 @@ WEEKEND_MIN_HOUR = "8"
 MAX_HOUR = "19"
 # Auto-book clear rental slots (≥24h lead, FSP same-day clear). Max 1/run.
 # Personal calendar busy is ignored for slots starting at/after 15:30 (Work OK).
-AUTO_BOOK = "true"
+AUTO_BOOK = "false"
 AUTO_BOOK_MAX_PER_RUN = "1"
 AUTO_BOOK_IGNORE_CALENDAR_AFTER = "15:30"
+# Home airport (KSBP). Auto-book only picks slots that end by local sunset and
+# is skipped entirely if these are unset.
+AIRPORT_LATITUDE = "35.2368"
+AIRPORT_LONGITUDE = "-120.6424"
 
 # Pin monitoring to Rental (not Dual)
 RESERVATION_TYPE_ID = "7e90b30b-8a42-4d5c-99e3-07fe34140356"

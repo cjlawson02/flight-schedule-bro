@@ -15,6 +15,7 @@ import { resolveTrackedThroughDate } from "../shared/util/snapshotTracking.js";
 import {
   createWorkerSubrequestBudget,
   parseWorkersPaidPlan,
+  releaseSubrequestReserve,
   setActiveSubrequestBudget,
 } from "../shared/util/subrequestBudget.js";
 import { setActiveAuthSession } from "../shared/dao/auth.js";
@@ -153,6 +154,7 @@ export async function runScheduledTask(env: Env, _ctx?: ExecutionContext): Promi
     let busyIntervals: BusyInterval[] = [];
     let icalFetchFailed = false;
     if (icalConfigured) {
+      releaseSubrequestReserve(budget);
       try {
         busyIntervals = await fetchCalendarBusyFromIcalUrl(icalUrl, config.TIMEZONE);
       } catch (error) {
@@ -176,6 +178,8 @@ export async function runScheduledTask(env: Env, _ctx?: ExecutionContext): Promi
     if (config.AUTO_BOOK) {
       if (icalConfigured && icalFetchFailed) {
         log.warn("Skipping auto-book: calendar iCal fetch failed");
+      } else if (!config.AIRPORT_COORDINATES) {
+        log.warn("Skipping auto-book: AIRPORT_LATITUDE/AIRPORT_LONGITUDE not set (sunset cutoff)");
       } else {
         if (!icalConfigured) {
           log.warn("AUTO_BOOK without CALENDAR_ICAL_URL — using FSP same-day conflicts only");
@@ -190,9 +194,13 @@ export async function runScheduledTask(env: Env, _ctx?: ExecutionContext): Promi
           maxPerRun: config.AUTO_BOOK_MAX_PER_RUN,
           now,
           ignoreCalendarBusyAfterMinutes: config.AUTO_BOOK_IGNORE_CALENDAR_AFTER_MINUTES,
+          airport: config.AIRPORT_COORDINATES,
         });
 
         log.info("Auto-book candidates", { count: candidates.length });
+
+        // Hand the booking reserve to autoBookSlots; keep 1 for the Discord notice.
+        releaseSubrequestReserve(budget, config.AUTO_BOOK_MAX_PER_RUN);
 
         const booked = await autoBookSlots({
           scheduler,
@@ -206,6 +214,7 @@ export async function runScheduledTask(env: Env, _ctx?: ExecutionContext): Promi
           bookedKeys.add(`${result.slot.date}|${result.slot.startTime}|${result.slot.aircraftId}`);
         }
 
+        releaseSubrequestReserve(budget);
         if (booked.length > 0) {
           try {
             await sendAutoBookNotification(

@@ -72,6 +72,11 @@ export function canMakeSubrequest(budget: SubrequestBudget): boolean {
   return budget.used + 1 + budget.reserve <= budget.limit;
 }
 
+/** Release held-back subrequests once the work they were reserved for is about to run. */
+export function releaseSubrequestReserve(budget: SubrequestBudget, count = 1): void {
+  budget.reserve = Math.max(0, budget.reserve - count);
+}
+
 export function recordSubrequest(budget: SubrequestBudget, count = 1): void {
   budget.used += count;
 }

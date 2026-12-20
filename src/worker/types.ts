@@ -138,6 +138,10 @@ export interface Env {
   AUTO_BOOK_MAX_PER_RUN?: string;
   /** HH:MM — ignore personal calendar busy for slots starting then or later. */
   AUTO_BOOK_IGNORE_CALENDAR_AFTER?: string;
+  /** Home airport latitude — auto-book only picks slots ending before sunset. */
+  AIRPORT_LATITUDE?: string;
+  /** Home airport longitude (west negative). */
+  AIRPORT_LONGITUDE?: string;
 }
 
 /**
